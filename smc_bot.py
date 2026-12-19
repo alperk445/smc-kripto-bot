@@ -1,4 +1,5 @@
 import os
+import time
 import ccxt
 import pandas as pd
 import numpy as np
@@ -46,12 +47,15 @@ def telegram_gonder(mesaj):
         print("⚠️ TELEGRAM_TOKEN veya TELEGRAM_CHAT_ID eksik!")
         return
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
-    try:
-        r = requests.post(url, json={"chat_id": TELEGRAM_CHAT_ID, "text": mesaj, "parse_mode": "HTML"}, timeout=10)
-        if r.status_code != 200:
-            print(f"⚠️ Telegram hatası: {r.text}")
-    except Exception as e:
-        print(f"⚠️ Telegram bağlantı hatası: {e}")
+    for deneme in range(3):
+        try:
+            r = requests.post(url, json={"chat_id": TELEGRAM_CHAT_ID, "text": mesaj, "parse_mode": "HTML"}, timeout=10)
+            if r.status_code == 200:
+                return
+            print(f"⚠️ Telegram hatası ({deneme+1}/3): {r.text}")
+        except Exception as e:
+            print(f"⚠️ Telegram bağlantı hatası ({deneme+1}/3): {e}")
+        time.sleep(2)
 
 def veri_cek(sembol, tf, limit):
     raw = bitstamp.fetch_ohlcv(sembol, timeframe=tf, limit=limit)
