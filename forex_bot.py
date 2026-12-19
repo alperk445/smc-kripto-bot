@@ -17,7 +17,7 @@ OANDA_API_KEY     = os.environ.get("OANDA_API_KEY")
 OANDA_BASE_URL    = "https://api-fxpractice.oanda.com/v3"
 
 KASA_USD          = 10000.0   # Fon hesabı bakiyesi ($)
-RISK_ORANI        = 0.005     # %0.5 risk ($50) -> Max DD %-2.13 olduğu için 0.01 (%1) yapılabilir
+RISK_ORANI        = 0.01     # %0.5 risk ($50) -> Max DD %-2.13 olduğu için 0.01 (%1) yapılabilir
 MIN_PUAN          = 75        # Sadece H1 Taze kurulumlar için kilitlenen baraj
 MIN_RR            = 1.5       # Likidite yolu açık mı kontrolü
 MAX_RR            = 5.0
