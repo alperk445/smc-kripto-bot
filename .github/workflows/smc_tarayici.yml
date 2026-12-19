@@ -1,0 +1,33 @@
+name: Kripto SMC Tarayici
+
+on:
+  schedule:
+    # Sadece 00:00-16:59 UTC arasında her 15 dakikada bir çalışır
+    - cron: '*/15 0-16 * * *'
+  workflow_dispatch:
+    inputs:
+      test_mesaji:
+        description: 'Telegram test mesajı gönderilsin mi? (true/false)'
+        default: 'true'
+
+jobs:
+  tarama:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Kodu indir
+        uses: actions/checkout@v4
+
+      - name: Python kur
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Kütüphaneleri yükle
+        run: pip install ccxt pandas numpy requests
+
+      - name: SMC Botunu Çalıştır
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TEST_MESAJI: ${{ github.event.inputs.test_mesaji || 'false' }}
+        run: python smc_bot.py
