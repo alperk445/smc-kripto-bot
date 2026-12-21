@@ -7,29 +7,35 @@ import requests
 from datetime import datetime, timezone, timedelta
 import warnings
 
+from tg_helper import (
+    telegram_gonder,
+    telegram_gonder_butonlu,
+    butonlari_kaldir,
+    karar_kontrol,
+)
+
 warnings.filterwarnings("ignore")
 
 # ==============================================================================
-# 1. FINAL FOREX & ALTIN BOT AYARLARI (2 YILLIK BACKTESTLE KİLİTLENEN KURALLAR)
+# 1. FINAL FOREX & ALTIN SMC BOT AYARLARI
 # ==============================================================================
-TELEGRAM_TOKEN    = os.environ.get("TELEGRAM_TOKEN")
-TELEGRAM_CHAT_ID  = os.environ.get("TELEGRAM_CHAT_ID")
 OANDA_API_KEY     = os.environ.get("OANDA_API_KEY")
 OANDA_BASE_URL    = "https://api-fxpractice.oanda.com/v3"
 STATE_DOSYASI     = "forex_state.json"
 
-KASA_USD          = 10000.0   # Fon hesabı bakiyesi ($)
-RISK_ORANI        = 0.01      # %1 risk ($100)
-MIN_PUAN          = 75        # Sadece H1 Taze kurulumlar için kilitlenen baraj
-MIN_RR            = 1.5       # Likidite yolu açık mı kontrolü
+KASA_USD          = 10000.0
+RISK_ORANI        = 0.01
+MIN_PUAN          = 75
+MIN_RR            = 1.5
 MAX_RR            = 5.0
-TP_RR             = 2.50      # Sabit 1:2.5 (Forex'te en yüksek verim)
-STOP_PAYI         = 0.0003    # Swing dışına %0.03 fitil payı
-MIN_STOP_PCT      = 0.0008    # Min stop (%0.08)
-MAX_STOP_PCT      = 0.0120    # Max stop (%1.20)
-MAX_BOLGE_YASI    = 29        # Eski Mıknatıs (30+ mum) YASAK
+TP_RR             = 2.50
+STOP_PAYI         = 0.0003
+MIN_STOP_PCT      = 0.0008
+MAX_STOP_PCT      = 0.0120
+MAX_BOLGE_YASI    = 29
 YAKLASMA_PAYI     = 0.003
-SADECE_M15_ONAYLI = True      # Sadece kapanmış M15 gövde onayıyla sinyal at
+SADECE_M15_ONAYLI = True
+PENDING_TIMEOUT_H = 2         # 2 saat içinde onaylanmayan sinyal sessizce düşer
 
 TSI_OFFSET        = timedelta(hours=3)
 
@@ -38,26 +44,8 @@ PARITELER = {
     "XAUUSD": "XAU_USD",
 }
 
-# ==============================================================================
-# 2. YARDIMCI FONKSİYONLAR & HAFIZA (STATE)
-# ==============================================================================
 def fmt_fiyat(ad, val):
     return f"{val:.5f}" if ad == "EURUSD" else f"{val:.2f}"
-
-def telegram_gonder(mesaj):
-    if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
-        print("⚠️ TELEGRAM_TOKEN veya TELEGRAM_CHAT_ID eksik!\n", mesaj)
-        return
-    url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
-    for deneme in range(3):
-        try:
-            r = requests.post(url, json={"chat_id": TELEGRAM_CHAT_ID, "text": mesaj, "parse_mode": "HTML"}, timeout=10)
-            if r.status_code == 200:
-                return
-            print(f"⚠️ Telegram hatası ({deneme+1}/3): {r.text}")
-        except Exception as e:
-            print(f"⚠️ Telegram bağlantı hatası ({deneme+1}/3): {e}")
-        time.sleep(2)
 
 def state_yukle():
     if os.path.exists(STATE_DOSYASI):
@@ -86,9 +74,9 @@ def oanda_veri_cek(instrument, granularity, count):
     params = {
         "granularity": granularity,
         "count": count,
-        "price": "B",  # Dukascopy backtesti ile uyumlu BID verisi
+        "price": "B",
         "alignmentTimezone": "America/New_York",
-        "dailyAlignment": 17,  # cTrader / New York kapanışı
+        "dailyAlignment": 17,
     }
     for deneme in range(3):
         try:
@@ -156,7 +144,7 @@ def scan_h1_taze(o, h, l, c, ts_index, price, lookback=80):
                     brk_pos = np.argmax(broken)
                     p_h, p_c = a_h[brk_pos+1:], a_c[brk_pos+1:]
                     tests = np.sum((p_h >= bot) & (p_c <= top))
-                    if tests == 0:  # Sadece Taze (İlk Temas)
+                    if tests == 0:
                         zid = f"H1_{ts_index[i].isoformat()}_S"
                         ifvgs.append(("H1", "BEARISH", bot, top, "Taze", zid))
             else:
@@ -175,7 +163,7 @@ def scan_h1_taze(o, h, l, c, ts_index, price, lookback=80):
                     brk_pos = np.argmax(broken)
                     p_l, p_c = a_l[brk_pos+1:], a_c[brk_pos+1:]
                     tests = np.sum((p_l <= top) & (p_c >= bot))
-                    if tests == 0:  # Sadece Taze (İlk Temas)
+                    if tests == 0:
                         zid = f"H1_{ts_index[i].isoformat()}_L"
                         ifvgs.append(("H1", "BULLISH", bot, top, "Taze", zid))
             else:
@@ -187,15 +175,36 @@ def scan_h1_taze(o, h, l, c, ts_index, price, lookback=80):
                         destekleyiciler.append(("BEARISH", pt, l[i-2], h[i-2]))
     return ifvgs, destekleyiciler, has_ssl, has_bsl, highs, lows
 
-# ==============================================================================
-# 3. AÇIK POZİSYON TAKİBİ (SL / TP 1:2.5 — HABER PENCERESİNDE DE AKTİF)
-# ==============================================================================
-def acik_pozisyonlari_kontrol_et(state):
+def acik_pozisyonlari_kontrol_et(state, now_utc):
     degisti = False
     kapandi_pariteler = set()
 
     for ad in list(state["positions"].keys()):
         poz = state["positions"][ad]
+        tid = poz["id"]
+        status = poz.get("status", "accepted")
+
+        if status == "pending":
+            karar = karar_kontrol(tid)
+            if karar == "accepted":
+                poz["status"] = "accepted"
+                degisti = True
+                print(f"✅ {tid} onaylandı, takip başlıyor.")
+            elif karar == "rejected":
+                del state["positions"][ad]
+                degisti = True
+                print(f"❌ {tid} pas geçildi, {ad} kilidi açıldı.")
+                continue
+            else:
+                created_str = poz.get("created_utc")
+                if created_str:
+                    gecen = now_utc - pd.Timestamp(created_str).to_pydatetime()
+                    if gecen >= timedelta(hours=PENDING_TIMEOUT_H):
+                        butonlari_kaldir(poz.get("msg_id"))
+                        del state["positions"][ad]
+                        degisti = True
+                continue
+
         sembol = PARITELER.get(ad)
         if not sembol:
             continue
@@ -214,7 +223,6 @@ def acik_pozisyonlari_kontrol_et(state):
             sl       = poz["sl"]
             tp       = poz["tp"]
             risk_usd = poz["risk_usd"]
-            tid      = poz["id"]
 
             for ts, row in yeni_mumlar.iterrows():
                 h, l = row["High"], row["Low"]
@@ -240,7 +248,6 @@ def acik_pozisyonlari_kontrol_et(state):
                     )
                     del state["positions"][ad]
                     kapandi_pariteler.add(ad)
-                    print(f"🔴 {tid} STOP oldu.")
                     break
 
                 elif tp_vurdu:
@@ -258,7 +265,6 @@ def acik_pozisyonlari_kontrol_et(state):
                     )
                     del state["positions"][ad]
                     kapandi_pariteler.add(ad)
-                    print(f"🏆 {tid} TP ile kapandı.")
                     break
 
         except Exception as e:
@@ -266,23 +272,18 @@ def acik_pozisyonlari_kontrol_et(state):
 
     return degisti, kapandi_pariteler
 
-# ==============================================================================
-# 4. ANA TARAMA MOTORU
-# ==============================================================================
 def piyasayi_tara():
     now_utc   = datetime.now(timezone.utc)
     simdi_str = now_utc.strftime("%Y-%m-%d %H:%M UTC")
     risk_usd  = KASA_USD * RISK_ORANI
 
-    # Hafta sonu (Cumartesi / Pazar) kapalı
     if now_utc.weekday() >= 5:
         print(f"🛌 [{simdi_str}] Forex piyasası hafta sonu kapalı.")
         return
 
     state = state_yukle()
-    degisti, kapandi_pariteler = acik_pozisyonlari_kontrol_et(state)
+    degisti, kapandi_pariteler = acik_pozisyonlari_kontrol_et(state, now_utc)
 
-    # 12:00 - 16:59 UTC NY Haber/Whipsaw Penceresi (Sadece yeni girişleri durdurur)
     if 12 <= now_utc.hour < 17:
         print(f"⛔ [{simdi_str}] NY haber/whipsaw penceresi (12:00-17:00 UTC). Sadece açık işlemler kontrol edildi.")
         if degisti:
@@ -294,12 +295,7 @@ def piyasayi_tara():
     used_zones = set(state["used_zones"])
 
     for ad, sembol in PARITELER.items():
-        # KİLİT 1: Paritede aktif işlem varsa (veya az önce kapandıysa) yeni işlem arama
-        if ad in state["positions"]:
-            print(f"🔒 {ad}: Aktif işlem ({state['positions'][ad]['id']}) devam ediyor. Pas geçildi.")
-            continue
-        if ad in kapandi_pariteler:
-            print(f"⏳ {ad}: İşlem az önce kapandı, bir sonraki M15 mumunda taranacak.")
+        if ad in state["positions"] or ad in kapandi_pariteler:
             continue
 
         try:
@@ -315,7 +311,6 @@ def piyasayi_tara():
             son_m15_ts  = m15_cl.index[-1]
             son_m15_str = son_m15_ts.isoformat()
             if state["last_m15_ts"].get(ad) == son_m15_str:
-                print(f"⏭️ {ad}: Bu M15 mumu ({son_m15_str}) zaten tarandı.")
                 continue
 
             d1["EMA50"]  = d1["Close"].ewm(span=50, adjust=False).mean()
@@ -328,7 +323,6 @@ def piyasayi_tara():
             elif c_prev < e50 and c_prev < e200:
                 bias = "BEARISH"
             else:
-                print(f"⚪ {ad}: NÖTR (EMA50-200 arası)")
                 state["last_m15_ts"][ad] = son_m15_str
                 degisti = True
                 continue
@@ -363,7 +357,6 @@ def piyasayi_tara():
             for tf, yon_str, bot, top, st, zid in h1_ifvgs:
                 if yon_str != bias:
                     continue
-                # KİLİT 2: Kullanılmış kutu tekrar sinyal üretmez
                 zone_key = f"{ad}_{zid}"
                 if zone_key in used_zones:
                     continue
@@ -376,7 +369,7 @@ def piyasayi_tara():
                 tol = price * 0.001
                 destek_var = any((d_yon == yon_str) and (d_bot - tol <= top) and (d_top + tol >= bot) for d_yon, d_tip, d_bot, d_top in h1_dest)
 
-                sc = 30 + 15 + 9  # H1 + Taze
+                sc = 30 + 15 + 9
                 if (is_bull and h1_ssl) or (not is_bull and h1_bsl): sc += 10
                 if (is_bull and ks_bull) or (not is_bull and ks_bear): sc += 10
                 if (is_bull and zone == "DISCOUNT") or (not is_bull and zone == "PREMIUM"): sc += 7
@@ -389,18 +382,15 @@ def piyasayi_tara():
             degisti = True
 
             if not adaylar:
-                print(f"ℹ️ {ad}: {bias} | Aktif yeni H1 Taze kurulum yok.")
                 continue
 
             adaylar.sort(key=lambda x: -x[0])
             sc, is_bull, bot, top, destek_var, zone_key = adaylar[0]
 
-            # Kapanmış son M15 mumunda gövde dönüş onayı
             m_o, m_h, m_l, m_c = m15_cl["Open"].values, m15_cl["High"].values, m15_cl["Low"].values, m15_cl["Close"].values
             m15_onay = (is_bull and m_c[-1] > m_h[-2] and m_c[-1] > m_o[-1]) or ((not is_bull) and m_c[-1] < m_l[-2] and m_c[-1] < m_o[-1])
 
             if SADECE_M15_ONAYLI and not m15_onay:
-                print(f"⏳ {ad}: Bölgede ({sc}/100) ama M15 onayı henüz gelmedi.")
                 continue
 
             giris = m_c[-1] if m15_onay else price
@@ -433,7 +423,6 @@ def piyasayi_tara():
                     continue
                 tp = giris - risk * TP_RR
 
-            # Lot hesaplama (EURUSD: 1 lot = 100,000 birim | XAUUSD: 1 lot = 100 ons)
             lot = (risk_usd / risk) / (100000.0 if ad == "EURUSD" else 100.0)
             yon_str = "🟢 LONG" if is_bull else "🔴 SHORT"
             yon_kod = "LONG" if is_bull else "SHORT"
@@ -441,21 +430,6 @@ def piyasayi_tara():
 
             kapanis_tsi = son_m15_ts + timedelta(minutes=15) + TSI_OFFSET
             tid = f"{ad}-{kapanis_tsi.strftime('%d.%m.%Y-%H%M')}TSI"
-
-            # İşlemi ve kutuyu hafızaya kaydet (Kilit aktif)
-            state["positions"][ad] = {
-                "id": tid,
-                "yon": yon_kod,
-                "giris": round(float(giris), 6),
-                "sl": round(float(liq_sl), 6),
-                "tp": round(float(tp), 6),
-                "risk_usd": round(float(risk_usd), 2),
-                "zone_key": zone_key,
-                "last_eval_ts": son_m15_str,
-                "acilis_tsi": kapanis_tsi.strftime("%d.%m.%Y %H:%M TSİ"),
-            }
-            state["used_zones"].append(zone_key)
-            used_zones.add(zone_key)
 
             mesaj = (
                 f"🏆 <b>FOREX/ALTIN SMC SİNYAL: {ad} | {yon_str}</b>\n"
@@ -471,9 +445,26 @@ def piyasayi_tara():
                 f"🕒 <i>{kapanis_tsi.strftime('%d.%m.%Y %H:%M TSİ')}</i>"
             )
 
-            telegram_gonder(mesaj)
+            msg_id = telegram_gonder_butonlu(mesaj, tid)
+
+            state["positions"][ad] = {
+                "id": tid,
+                "status": "pending",
+                "msg_id": msg_id,
+                "created_utc": now_utc.isoformat(),
+                "yon": yon_kod,
+                "giris": round(float(giris), 6),
+                "sl": round(float(liq_sl), 6),
+                "tp": round(float(tp), 6),
+                "risk_usd": round(float(risk_usd), 2),
+                "zone_key": zone_key,
+                "last_eval_ts": son_m15_str,
+                "acilis_tsi": kapanis_tsi.strftime("%d.%m.%Y %H:%M TSİ"),
+            }
+            state["used_zones"].append(zone_key)
+            used_zones.add(zone_key)
             sinyal_sayisi += 1
-            print(f"✅ Telegram bildirimi atıldı: {tid} ({yon_kod})")
+            print(f"✅ Butonlu sinyal atıldı: {tid} ({yon_kod})")
 
         except Exception as e:
             print(f"❌ {ad} hata: {e}")
@@ -485,6 +476,4 @@ def piyasayi_tara():
     print(f"🏁 Forex taraması bitti. Gönderilen sinyal: {sinyal_sayisi}")
 
 if __name__ == "__main__":
-    if os.environ.get("TEST_MESAJI") == "true":
-        telegram_gonder("✅ <b>Final Forex & Altın SMC Botu Aktif (Kilitli Sürüm)!</b>\nPariteler: EURUSD, XAUUSD\nKilit: Tam Kapanış + Zone_ID | SL/TP Bildirimli")
     piyasayi_tara()
