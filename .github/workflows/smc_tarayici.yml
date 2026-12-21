@@ -23,15 +23,22 @@ jobs:
       - name: Kütüphaneleri yükle
         run: pip install ccxt pandas numpy requests
 
-      - name: SMC botunu çalıştır
+      - name: Kripto SMC botunu çalıştır
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: python smc_bot.py
 
-      - name: İşlem hafızasını (smc_state.json) kaydet
+      - name: İşlem hafızasını ve Telegram kararlarını kaydet
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add smc_state.json
-          git diff --staged --quiet || (git commit -m "smc_state güncelle" && git pull --rebase origin main && git push)
+          [ -f smc_state.json ] && git add smc_state.json
+          [ -f tg_decisions.json ] && git add tg_decisions.json
+          if ! git diff --staged --quiet; then
+            git commit -m "smc_state & tg_decisions güncelle"
+            for i in 1 2 3; do
+              git pull --rebase origin main && git push && break
+              sleep 3
+            done
+          fi
