@@ -4,36 +4,41 @@ import time
 import ccxt
 import pandas as pd
 import numpy as np
-import requests
 from datetime import datetime, timezone, timedelta
 import warnings
+
+from tg_helper import (
+    telegram_gonder,
+    telegram_gonder_butonlu,
+    butonlari_kaldir,
+    karar_kontrol,
+    sync_telegram_decisions,
+)
 
 warnings.filterwarnings("ignore")
 
 # ==============================================================================
-# 1. FINAL KRİPTO BOT AYARLARI (2 YILLIK BACKTESTLE KİLİTLENEN KURALLAR)
+# 1. FINAL KRİPTO SMC BOT AYARLARI
 # ==============================================================================
-TELEGRAM_TOKEN    = os.environ.get("TELEGRAM_TOKEN")
-TELEGRAM_CHAT_ID  = os.environ.get("TELEGRAM_CHAT_ID")
 STATE_DOSYASI     = "smc_state.json"
 
-KASA_USD          = 10000.0   # Fon hesabı bakiyesi ($)
-RISK_ORANI        = 0.005     # %0.5 risk ($50)
-MIN_PUAN          = 80        # Minimum kurulum puanı
-MIN_RR            = 1.5       # Likidite yolu açık mı kontrolü (en az 1:1.5)
+KASA_USD          = 10000.0
+RISK_ORANI        = 0.005
+MIN_PUAN          = 80
+MIN_RR            = 1.5
 MAX_RR            = 5.0
-TP1_RR            = 1.25      # %50 Kısmi Kâr + Stop Girişe (BE)
-TP2_RR            = 2.50      # Kalan %50 Ana Hedef
-STOP_PAYI         = 0.0020    # Swing dışına %0.20 fitil payı
-MIN_STOP_PCT      = 0.0060    # Min stop (%0.60)
-MAX_STOP_PCT      = 0.0400    # Max stop (%4.0)
+TP1_RR            = 1.25
+TP2_RR            = 2.50
+STOP_PAYI         = 0.0020
+MIN_STOP_PCT      = 0.0060
+MAX_STOP_PCT      = 0.0400
 YAKLASMA_PAYI     = 0.015
-SADECE_M15_ONAYLI = True      # Sadece kapanmış M15 gövde onayıyla sinyal at
+SADECE_M15_ONAYLI = True
 
-# --- RÖNTGEN FİLTRELERİ ---
-MAX_BOLGE_YASI    = 29        # Eski Mıknatıs (30+ mum) YASAK
-MAX_UTC_SAAT      = 17        # 17:00-24:00 UTC Akşam Ölü Seansı YASAK (sadece yeni girişler)
-MAX_EMA50_UZAK    = 20.0      # EMA50'den %20+ aşırı uzaklaşma YASAK
+MAX_BOLGE_YASI    = 29
+MAX_UTC_SAAT      = 17
+MAX_EMA50_UZAK    = 20.0
+PENDING_TIMEOUT_H = 2         # 2 saat içinde onaylanmayan sinyal sessizce düşer
 
 TSI_OFFSET        = timedelta(hours=3)
 
@@ -56,21 +61,6 @@ def fmt_fiyat(val):
         return f"${val:,.3f}"
     return f"${val:,.4f}"
 
-def telegram_gonder(mesaj):
-    if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
-        print("⚠️ TELEGRAM_TOKEN veya TELEGRAM_CHAT_ID eksik!\n", mesaj)
-        return
-    url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
-    for deneme in range(3):
-        try:
-            r = requests.post(url, json={"chat_id": TELEGRAM_CHAT_ID, "text": mesaj, "parse_mode": "HTML"}, timeout=10)
-            if r.status_code == 200:
-                return
-            print(f"⚠️ Telegram hatası ({deneme+1}/3): {r.text}")
-        except Exception as e:
-            print(f"⚠️ Telegram bağlantı hatası ({deneme+1}/3): {e}")
-        time.sleep(2)
-
 def state_yukle():
     if os.path.exists(STATE_DOSYASI):
         try:
@@ -85,7 +75,6 @@ def state_yukle():
     return {"positions": {}, "used_zones": [], "last_m15_ts": {}}
 
 def state_kaydet(state):
-    # Dosyanın gereksiz büyümesini önle (son 300 kutuyu sakla)
     if len(state["used_zones"]) > 300:
         state["used_zones"] = state["used_zones"][-300:]
     with open(STATE_DOSYASI, "w", encoding="utf-8") as f:
@@ -180,21 +169,46 @@ def scan_tf_fast(o, h, l, c, ts_index, tf_name, price, lookback=80):
     return ifvgs, destekleyiciler, has_ssl, has_bsl, highs, lows
 
 # ==============================================================================
-# 3. AÇIK POZİSYON TAKİBİ (TP1/BE, TP2, SL — 7/24 AKTİF)
+# 3. AÇIK POZİSYON TAKİBİ (SADECE ONAYLANANLAR BİLDİRİLİR)
 # ==============================================================================
-def acik_pozisyonlari_kontrol_et(state):
+def acik_pozisyonlari_kontrol_et(state, now_utc):
     degisti = False
     kapandi_pariteler = set()
 
     for ad in list(state["positions"].keys()):
         poz = state["positions"][ad]
+        tid = poz["id"]
+        status = poz.get("status", "accepted")
+
+        if status == "pending":
+            karar = karar_kontrol(tid)
+            if karar == "accepted":
+                poz["status"] = "accepted"
+                degisti = True
+                print(f"✅ {tid} kullanıcı tarafından onaylandı, takip başlıyor.")
+            elif karar == "rejected":
+                del state["positions"][ad]
+                degisti = True
+                print(f"❌ {tid} pas geçildi, {ad} kilidi açıldı.")
+                continue
+            else:
+                created_str = poz.get("created_utc")
+                if created_str:
+                    gecen = now_utc - pd.Timestamp(created_str).to_pydatetime()
+                    if gecen >= timedelta(hours=PENDING_TIMEOUT_H):
+                        butonlari_kaldir(poz.get("msg_id"))
+                        del state["positions"][ad]
+                        degisti = True
+                        print(f"⌛ {tid} {PENDING_TIMEOUT_H}s içinde onaylanmadı, sessizce kapatıldı.")
+                continue
+
         sembol = PARITELER.get(ad)
         if not sembol:
             continue
 
         try:
             m15 = veri_cek(sembol, "15m", 40)
-            m15_closed = m15.iloc[:-1]  # Sadece kapanmış M15 mumları
+            m15_closed = m15.iloc[:-1]
             last_eval = pd.Timestamp(poz["last_eval_ts"])
             yeni_mumlar = m15_closed[m15_closed.index > last_eval]
 
@@ -207,7 +221,6 @@ def acik_pozisyonlari_kontrol_et(state):
             tp1      = poz["tp1"]
             tp2      = poz["tp2"]
             risk_usd = poz["risk_usd"]
-            tid      = poz["id"]
 
             for ts, row in yeni_mumlar.iterrows():
                 h, l = row["High"], row["Low"]
@@ -235,7 +248,6 @@ def acik_pozisyonlari_kontrol_et(state):
                         )
                         del state["positions"][ad]
                         kapandi_pariteler.add(ad)
-                        print(f"🔴 {tid} STOP oldu.")
                         break
 
                     elif tp2_vurdu:
@@ -253,7 +265,6 @@ def acik_pozisyonlari_kontrol_et(state):
                         )
                         del state["positions"][ad]
                         kapandi_pariteler.add(ad)
-                        print(f"🏆 {tid} tek mumda TP2 vurdu.")
                         break
 
                     elif tp1_vurdu:
@@ -271,7 +282,6 @@ def acik_pozisyonlari_kontrol_et(state):
                             f"🔒 <i>İşlem tam kapanana kadar {ad} kilitli kalmaya devam edecek.</i>\n"
                             f"🕒 <i>{kapanis_tsi}</i>"
                         )
-                        print(f"🎯 {tid} TP1 vurdu, BE çekildi.")
 
                 else:
                     be_vurdu  = (yon == "LONG" and l <= giris) or (yon == "SHORT" and h >= giris)
@@ -292,7 +302,6 @@ def acik_pozisyonlari_kontrol_et(state):
                         )
                         del state["positions"][ad]
                         kapandi_pariteler.add(ad)
-                        print(f"🟡 {tid} kalan %50 BE kapandı.")
                         break
 
                     elif tp2_vurdu:
@@ -310,7 +319,6 @@ def acik_pozisyonlari_kontrol_et(state):
                         )
                         del state["positions"][ad]
                         kapandi_pariteler.add(ad)
-                        print(f"🏆 {tid} TP2 ile kapandı.")
                         break
 
         except Exception as e:
@@ -326,12 +334,14 @@ def piyasayi_tara():
     simdi_str = now_utc.strftime("%Y-%m-%d %H:%M UTC")
     risk_usd  = KASA_USD * RISK_ORANI
 
-    state = state_yukle()
-    degisti, kapandi_pariteler = acik_pozisyonlari_kontrol_et(state)
+    # 1) MERKEZİ BUTON OKUYUCU (7/24 her turda tüm botların kararlarını toplar)
+    sync_telegram_decisions()
 
-    # FİLTRE 2: 17:00-24:00 UTC Akşam Ölü Seansı Koruması (Sadece yeni girişleri durdurur)
+    state = state_yukle()
+    degisti, kapandi_pariteler = acik_pozisyonlari_kontrol_et(state, now_utc)
+
     if now_utc.hour >= MAX_UTC_SAAT:
-        print(f"🌙 [{simdi_str}] Akşam ölü seansı (17:00-24:00 UTC). Sadece açık işlemler kontrol edildi.")
+        print(f"🌙 [{simdi_str}] Akşam ölü seansı (17:00-24:00 UTC). Kararlar ve açık işlemler kontrol edildi.")
         if degisti:
             state_kaydet(state)
         return
@@ -341,12 +351,10 @@ def piyasayi_tara():
     used_zones = set(state["used_zones"])
 
     for ad, sembol in PARITELER.items():
-        # KİLİT 1: Paritede aktif işlem varsa (veya tam bu taramada kapandıysa) yeni işlem arama
         if ad in state["positions"]:
-            print(f"🔒 {ad}: Aktif işlem ({state['positions'][ad]['id']}) devam ediyor. Pas geçildi.")
+            print(f"🔒 {ad}: İşlem ({state['positions'][ad]['id']} | {state['positions'][ad].get('status','accepted')}) mevcut.")
             continue
         if ad in kapandi_pariteler:
-            print(f"⏳ {ad}: İşlem az önce kapandı, bir sonraki M15 mumunda taranacak.")
             continue
 
         try:
@@ -358,7 +366,6 @@ def piyasayi_tara():
             son_m15_ts = m15.index[-2]
             son_m15_str = son_m15_ts.isoformat()
             if state["last_m15_ts"].get(ad) == son_m15_str:
-                print(f"⏭️ {ad}: Bu M15 mumu ({son_m15_str}) zaten tarandı.")
                 continue
 
             d1['EMA50']  = d1['Close'].ewm(span=50, adjust=False).mean()
@@ -371,17 +378,13 @@ def piyasayi_tara():
             elif c_prev < e50 and c_prev < e200:
                 bias = "BEARISH"
             else:
-                print(f"⚪ {ad}: NÖTR (EMA50-200 arası)")
                 state["last_m15_ts"][ad] = son_m15_str
                 degisti = True
                 continue
 
             price = m15['Close'].iloc[-1]
-
-            # FİLTRE 3: EMA50'den %20+ Aşırı Uzaklaşma Koruması
             ema_uzaklik = abs(price - e50) / e50 * 100
             if ema_uzaklik >= MAX_EMA50_UZAK:
-                print(f"⚠️ {ad}: EMA50'den aşırı uzak (%{ema_uzaklik:.1f} >= %{MAX_EMA50_UZAK}). Pas geçildi.")
                 state["last_m15_ts"][ad] = son_m15_str
                 degisti = True
                 continue
@@ -419,7 +422,6 @@ def piyasayi_tara():
             for tf, yon_str, bot, top, st, zid in (h4_ifvgs + h1_ifvgs):
                 if yon_str != bias:
                     continue
-                # KİLİT 2: Kullanılmış kutu tekrar sinyal üretmez
                 zone_key = f"{ad}_{zid}"
                 if zone_key in used_zones:
                     continue
@@ -446,18 +448,15 @@ def piyasayi_tara():
             degisti = True
 
             if not adaylar:
-                print(f"ℹ️ {ad}: {bias} | Aktif yeni 80+ kurulum yok.")
                 continue
 
             adaylar.sort(key=lambda x: -x[0])
             sc, tf, is_bull, bot, top, st, destek_var, zone_key = adaylar[0]
 
-            # Kapanmış son M15 mumunda gövde dönüş onayı kontrolü
             m_o, m_h, m_l, m_c = m15['Open'].values, m15['High'].values, m15['Low'].values, m15['Close'].values
             m15_onay = (is_bull and m_c[-2] > m_h[-3] and m_c[-2] > m_o[-2]) or ((not is_bull) and m_c[-2] < m_l[-3] and m_c[-2] < m_o[-2])
 
             if SADECE_M15_ONAYLI and not m15_onay:
-                print(f"⏳ {ad}: Bölgede ({sc}/100) ama M15 onayı henüz gelmedi.")
                 continue
 
             giris = m_c[-2] if m15_onay else price
@@ -502,23 +501,6 @@ def piyasayi_tara():
             kapanis_tsi  = son_m15_ts + timedelta(minutes=15) + TSI_OFFSET
             tid          = f"{coin_kisa}-{kapanis_tsi.strftime('%d.%m.%Y-%H%M')}TSI"
 
-            # İşlemi ve kutuyu hafızaya kaydet (Kilit aktif)
-            state["positions"][ad] = {
-                "id": tid,
-                "yon": yon_kod,
-                "giris": round(float(giris), 6),
-                "sl": round(float(liq_sl), 6),
-                "tp1": round(float(tp1), 6),
-                "tp2": round(float(tp2), 6),
-                "tp1_hit": False,
-                "risk_usd": round(float(risk_usd), 2),
-                "zone_key": zone_key,
-                "last_eval_ts": son_m15_str,
-                "acilis_tsi": kapanis_tsi.strftime("%d.%m.%Y %H:%M TSİ"),
-            }
-            state["used_zones"].append(zone_key)
-            used_zones.add(zone_key)
-
             mesaj = (
                 f"🚨 <b>KRİPTO SMC SİNYAL: {ad} | {yon_str}</b>\n"
                 f"━━━━━━━━━━━━━━━━━━\n"
@@ -534,9 +516,28 @@ def piyasayi_tara():
                 f"🕒 <i>{kapanis_tsi.strftime('%d.%m.%Y %H:%M TSİ')}</i>"
             )
 
-            telegram_gonder(mesaj)
+            msg_id = telegram_gonder_butonlu(mesaj, tid)
+
+            state["positions"][ad] = {
+                "id": tid,
+                "status": "pending",
+                "msg_id": msg_id,
+                "created_utc": now_utc.isoformat(),
+                "yon": yon_kod,
+                "giris": round(float(giris), 6),
+                "sl": round(float(liq_sl), 6),
+                "tp1": round(float(tp1), 6),
+                "tp2": round(float(tp2), 6),
+                "tp1_hit": False,
+                "risk_usd": round(float(risk_usd), 2),
+                "zone_key": zone_key,
+                "last_eval_ts": son_m15_str,
+                "acilis_tsi": kapanis_tsi.strftime("%d.%m.%Y %H:%M TSİ"),
+            }
+            state["used_zones"].append(zone_key)
+            used_zones.add(zone_key)
             sinyal_sayisi += 1
-            print(f"✅ Telegram bildirimi atıldı: {tid} ({yon_kod})")
+            print(f"✅ Butonlu sinyal atıldı: {tid} ({yon_kod})")
 
         except Exception as e:
             print(f"❌ {ad} hata: {e}")
@@ -548,6 +549,4 @@ def piyasayi_tara():
     print(f"🏁 Tarama bitti. Gönderilen sinyal: {sinyal_sayisi}")
 
 if __name__ == "__main__":
-    if os.environ.get("TEST_MESAJI") == "true":
-        telegram_gonder("✅ <b>Final Kripto SMC Botu Aktif (Kilitli Sürüm)!</b>\nPariteler: ETH, AVAX, SOL, XRP\nKilit: Tam Kapanış + Zone_ID | TP1/BE/TP2 Bildirimli")
     piyasayi_tara()
