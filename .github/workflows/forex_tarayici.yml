@@ -30,13 +30,17 @@ jobs:
           OANDA_API_KEY: ${{ secrets.OANDA_API_KEY }}
         run: python forex_bot.py
 
-      - name: İşlem hafızasını (forex_state.json) kaydet
+      - name: İşlem hafızasını kaydet
         run: |
           if [ -f forex_state.json ]; then
             git config user.name "github-actions[bot]"
             git config user.email "github-actions[bot]@users.noreply.github.com"
             git add forex_state.json
-            git diff --staged --quiet || (git commit -m "forex_state güncelle" && git pull --rebase origin main && git push)
-          else
-            echo "forex_state.json henüz oluşmadı (hafta sonu / değişiklik yok), pas geçildi."
+            if ! git diff --staged --quiet; then
+              git commit -m "forex_state güncelle"
+              for i in 1 2 3; do
+                git pull --rebase origin main && git push && break
+                sleep 3
+              done
+            fi
           fi
