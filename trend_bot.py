@@ -2,29 +2,33 @@ import os
 import json
 import time
 import ccxt
-import requests
 import numpy as np
 import pandas as pd
 from datetime import datetime, timezone, timedelta
 
+from tg_helper import (
+    telegram_gonder,
+    telegram_gonder_butonlu,
+    butonlari_kaldir,
+    karar_kontrol,
+)
+
 # ==============================================================================
 # 1. AYARLAR (DC 40 | TRAIL 3.5 | %0.25 RİSK — 5 COİN)
 # ==============================================================================
-TELEGRAM_TOKEN   = os.environ.get("TELEGRAM_TOKEN", "")
-TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
+COINLER           = ["BTC/USD", "ETH/USD", "SOL/USD", "AVAX/USD", "XRP/USD"]
+STATE_DOSYASI     = "trend_state.json"
 
-COINLER          = ["BTC/USD", "ETH/USD", "SOL/USD", "AVAX/USD", "XRP/USD"]
-STATE_DOSYASI    = "trend_state.json"
+KASA_USD          = 10000.0
+RISK_ORANI        = 0.0025   # %0.25 ($25)
+DONCHIAN_PER      = 40       # 40 H4 mumu kırılım kanalı
+ATR_PER           = 14
+INIT_SL_MULT      = 2.5      # İlk stop: 2.5 x ATR
+TRAIL_SL_MULT     = 3.5      # İz süren stop: 3.5 x ATR
+MIN_SL_ADIM_R     = 0.15     # Min 0.15R stop ilerlemesi
+PENDING_TIMEOUT_H = 2        # 2 saat içinde onaylanmayan sinyal sessizce düşer
 
-KASA_USD         = 10000.0
-RISK_ORANI       = 0.0025   # %0.25 ($25) -> 5 coin birlikte <%9 MTM DD
-DONCHIAN_PER     = 40       # 40 H4 mumu (~6.6 gün) kırılım kanalı
-ATR_PER          = 14
-INIT_SL_MULT     = 2.5      # İlk stop: 2.5 x ATR
-TRAIL_SL_MULT    = 3.5      # İz süren stop: 3.5 x ATR
-MIN_SL_ADIM_R    = 0.15     # Gereksiz spam'ı önlemek için min 0.15R stop ilerlemesi
-
-TSI_OFFSET       = timedelta(hours=3)
+TSI_OFFSET        = timedelta(hours=3)
 
 # ==============================================================================
 # 2. YARDIMCI FONKSİYONLAR
@@ -35,22 +39,6 @@ def fmt_fiyat(val):
     elif val >= 10:
         return f"${val:,.3f}"
     return f"${val:,.4f}"
-
-def telegram_gonder(mesaj):
-    if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
-        print("⚠️ Telegram bilgileri eksik, mesaj konsola yazıldı:\n", mesaj)
-        return
-    url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
-    payload = {"chat_id": TELEGRAM_CHAT_ID, "text": mesaj, "parse_mode": "HTML"}
-    for deneme in range(3):
-        try:
-            r = requests.post(url, json=payload, timeout=15)
-            if r.status_code == 200:
-                return
-            print(f"Telegram HTTP {r.status_code}: {r.text}")
-        except Exception as e:
-            print(f"Telegram hata (deneme {deneme+1}): {e}")
-        time.sleep(2)
 
 def state_yukle():
     if os.path.exists(STATE_DOSYASI):
@@ -77,7 +65,6 @@ def veri_cek(borsa, sembol):
             df.set_index("ts", inplace=True)
             df = df.astype(float)
 
-            # İndikatörler (shift(1) -> sıfır lookahead)
             h, l, c = df["High"], df["Low"], df["Close"]
             df["EMA200"]  = c.ewm(span=200, adjust=False).mean()
             tr = pd.concat([h - l, (h - c.shift(1)).abs(), (l - c.shift(1)).abs()], axis=1).max(axis=1)
@@ -94,11 +81,12 @@ def veri_cek(borsa, sembol):
 # 3. ANA BOT MOTORU
 # ==============================================================================
 def calistir():
+    now_utc = datetime.now(timezone.utc)
     borsa = ccxt.kraken({"enableRateLimit": True})
     state = state_yukle()
     degisti = False
 
-    print(f"🚀 Trend Botu Çalıştı ({datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')})")
+    print(f"🚀 Trend Botu Çalıştı ({now_utc.strftime('%Y-%m-%d %H:%M UTC')})")
 
     for sembol in COINLER:
         df = veri_cek(borsa, sembol)
@@ -106,12 +94,10 @@ def calistir():
             print(f"⚠️ {sembol}: Yetersiz veri.")
             continue
 
-        # Son KAPANAN H4 mumu (iloc[-1] henüz açık olan mumdur, ona dokunmuyoruz)
         row = df.iloc[-2]
         mum_ts = df.index[-2]
         mum_ts_str = mum_ts.isoformat()
 
-        # Aynı mum iki kez işlenmesin (manuel tetikleme koruması)
         if state["last_ts"].get(sembol) == mum_ts_str:
             print(f"⏭️ {sembol}: {mum_ts_str} mumu zaten işlendi.")
             continue
@@ -127,10 +113,32 @@ def calistir():
         poz = state["positions"].get(sembol)
         kapandi_bu_mum = False
 
-        # ------------------------------------------------------------------
-        # A) AÇIK POZİSYON KONTROLÜ (STOP / ÇIKIŞ & İZ SÜREN GÜNCELLEME)
-        # ------------------------------------------------------------------
-        if poz is not None:
+        # A) ONAY BEKLEYEN POZİSYON KONTROLÜ
+        if poz is not None and poz.get("status", "accepted") == "pending":
+            tid = poz["id"]
+            karar = karar_kontrol(tid)
+            if karar == "accepted":
+                poz["status"] = "accepted"
+                degisti = True
+                print(f"✅ {tid} onaylandı, takip başlıyor.")
+            elif karar == "rejected":
+                del state["positions"][sembol]
+                poz = None
+                degisti = True
+                print(f"❌ {tid} pas geçildi, {sembol} kilidi açıldı.")
+            else:
+                created_str = poz.get("created_utc")
+                if created_str:
+                    gecen = now_utc - pd.Timestamp(created_str).to_pydatetime()
+                    if gecen >= timedelta(hours=PENDING_TIMEOUT_H):
+                        butonlari_kaldir(poz.get("msg_id"))
+                        del state["positions"][sembol]
+                        poz = None
+                        degisti = True
+                        print(f"⌛ {tid} {PENDING_TIMEOUT_H}s içinde onaylanmadı, sessizce kapatıldı.")
+
+        # B) AÇIK (ONAYLI) POZİSYON KONTROLÜ
+        if poz is not None and poz.get("status", "accepted") == "accepted":
             yon   = poz["yon"]
             giris = poz["giris"]
             sl    = poz["sl"]
@@ -163,7 +171,6 @@ def calistir():
                 print(f"✅ {tid} kapandı: {net_r:+.2f}R")
 
             else:
-                # İz süren stop hesapla
                 eski_uc = poz["uc"]
                 yeni_uc = max(eski_uc, h) if yon == "LONG" else min(eski_uc, l)
                 poz["uc"] = yeni_uc
@@ -193,9 +200,7 @@ def calistir():
                 elif yeni_uc != eski_uc:
                     degisti = True
 
-        # ------------------------------------------------------------------
-        # B) YENİ KIRILIM KONTROLÜ (BOŞTAYSA VE BU MUMDA KAPANMADIYSA)
-        # ------------------------------------------------------------------
+        # C) YENİ KIRILIM KONTROLÜ
         if (sembol not in state["positions"]) and (not kapandi_bu_mum):
             yeni_yon = None
             if c > dc_h and c > ema200:
@@ -213,17 +218,6 @@ def calistir():
                 tid = f"{coin_kisa}-{tsi_etiket}"
                 yon_ikon = "🟢 LONG" if yeni_yon == "LONG" else "🔴 SHORT"
 
-                state["positions"][sembol] = {
-                    "id": tid,
-                    "yon": yeni_yon,
-                    "giris": round(c, 6),
-                    "sl": round(sl, 6),
-                    "uc": round(h if yeni_yon == "LONG" else l, 6),
-                    "risk_fiyat": round(risk_fiyat, 6),
-                    "risk_usd": round(risk_usd, 2),
-                    "acilis_tsi": kapanis_tsi.strftime("%d.%m.%Y %H:%M TSİ"),
-                }
-
                 mesaj = (
                     f"🚀 <b>YENİ H4 TREND SİNYALİ: {sembol} | {yon_ikon}</b>\n"
                     f"━━━━━━━━━━━━━━━━━━\n"
@@ -235,9 +229,23 @@ def calistir():
                     f"⚖️ <b>Risk:</b> ${risk_usd:.0f} (%{RISK_ORANI*100:.2f}) | DC40 + EMA200\n"
                     f"🕒 {kapanis_tsi.strftime('%d.%m.%Y %H:%M TSİ')}"
                 )
-                telegram_gonder(mesaj)
+                msg_id = telegram_gonder_butonlu(mesaj, tid)
+
+                state["positions"][sembol] = {
+                    "id": tid,
+                    "status": "pending",
+                    "msg_id": msg_id,
+                    "created_utc": now_utc.isoformat(),
+                    "yon": yeni_yon,
+                    "giris": round(c, 6),
+                    "sl": round(sl, 6),
+                    "uc": round(h if yeni_yon == "LONG" else l, 6),
+                    "risk_fiyat": round(risk_fiyat, 6),
+                    "risk_usd": round(risk_usd, 2),
+                    "acilis_tsi": kapanis_tsi.strftime("%d.%m.%Y %H:%M TSİ"),
+                }
                 degisti = True
-                print(f"🚀 Yeni işlem açıldı: {tid} ({yeni_yon})")
+                print(f"🚀 Butonlu yeni işlem sinyali atıldı: {tid} ({yeni_yon})")
 
         state["last_ts"][sembol] = mum_ts_str
         degisti = True
