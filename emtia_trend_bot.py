@@ -7,50 +7,35 @@ import requests
 from datetime import datetime, timezone, timedelta
 import warnings
 
+from tg_helper import (
+    telegram_gonder,
+    telegram_gonder_butonlu,
+    butonlari_kaldir,
+    karar_kontrol,
+)
+
 warnings.filterwarnings("ignore")
 
-# ==============================================================================
-# 1. FINAL EMTİA H4 TREND BOT AYARLARI (24 AY OANDA BACKTESTİYLE KİLİTLENDİ)
-# ==============================================================================
-TELEGRAM_TOKEN   = os.environ.get("TELEGRAM_TOKEN")
-TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID")
-OANDA_API_KEY    = os.environ.get("OANDA_API_KEY")
-OANDA_BASE_URL   = "https://api-fxpractice.oanda.com/v3"
-STATE_DOSYASI    = "emtia_trend_state.json"
+OANDA_API_KEY     = os.environ.get("OANDA_API_KEY")
+OANDA_BASE_URL    = "https://api-fxpractice.oanda.com/v3"
+STATE_DOSYASI     = "emtia_trend_state.json"
 
-KASA_USD         = 10000.0   # Fon hesabı bakiyesi ($)
-RISK_ORANI       = 0.005     # %0.5 risk ($50)
-DC_LEN           = 40        # Donchian Kanalı (40 H4 mumu)
-ATR_PERIYOT      = 14        # ATR periyodu
-TRAIL_MULT       = 4.0       # İz süren stop çarpanı (4.0 x ATR)
+KASA_USD          = 10000.0
+RISK_ORANI        = 0.005
+DC_LEN            = 40
+ATR_PERIYOT       = 14
+TRAIL_MULT        = 4.0
+PENDING_TIMEOUT_H = 2         # 2 saat içinde onaylanmayan sinyal sessizce düşer
 
-TSI_OFFSET       = timedelta(hours=3)
+TSI_OFFSET        = timedelta(hours=3)
 
 PARITELER = {
-    "XAUUSD": {"oanda": "XAU_USD",   "kontrat": 100.0},  # 1 Lot = 100 ons
-    "USOIL":  {"oanda": "WTICO_USD", "kontrat": 100.0},  # 1 Lot = 100 varil
+    "XAUUSD": {"oanda": "XAU_USD",   "kontrat": 100.0},
+    "USOIL":  {"oanda": "WTICO_USD", "kontrat": 100.0},
 }
 
-# ==============================================================================
-# 2. YARDIMCI FONKSİYONLAR & HAFIZA (STATE)
-# ==============================================================================
 def fmt_fiyat(val):
     return f"${val:,.2f}"
-
-def telegram_gonder(mesaj):
-    if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
-        print("⚠️ TELEGRAM_TOKEN veya TELEGRAM_CHAT_ID eksik!\n", mesaj)
-        return
-    url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
-    for deneme in range(3):
-        try:
-            r = requests.post(url, json={"chat_id": TELEGRAM_CHAT_ID, "text": mesaj, "parse_mode": "HTML"}, timeout=10)
-            if r.status_code == 200:
-                return
-            print(f"⚠️ Telegram hatası ({deneme+1}/3): {r.text}")
-        except Exception as e:
-            print(f"⚠️ Telegram bağlantı hatası ({deneme+1}/3): {e}")
-        time.sleep(2)
 
 def state_yukle():
     if os.path.exists(STATE_DOSYASI):
@@ -114,15 +99,11 @@ def oanda_h4_cek(instrument, count=120):
         time.sleep(2)
     raise RuntimeError(f"OANDA H4 verisi alınamadı: {instrument}")
 
-# ==============================================================================
-# 3. ANA TARAMA & İZ SÜREN STOP MOTORU
-# ==============================================================================
 def piyasayi_tara():
     now_utc   = datetime.now(timezone.utc)
     simdi_str = now_utc.strftime("%Y-%m-%d %H:%M UTC")
     risk_usd  = KASA_USD * RISK_ORANI
 
-    # Hafta sonu (Cumartesi & Pazar 21:00 UTC öncesi) kapalı
     if now_utc.weekday() == 5 or (now_utc.weekday() == 6 and now_utc.hour < 21):
         print(f"🛌 [{simdi_str}] Emtia piyasası hafta sonu kapalı.")
         return
@@ -136,27 +117,51 @@ def piyasayi_tara():
         try:
             df = oanda_h4_cek(cfg["oanda"], count=120)
             if len(df) < DC_LEN + 20:
-                print(f"⚠️ {ad}: Yetersiz H4 verisi ({len(df)} mum).")
                 continue
 
             son_ts = df.index[-1]
             son_ts_str = son_ts.isoformat()
 
-            # ------------------------------------------------------------------
-            # A) AÇIK POZİSYON TAKİBİ (STOP & TRAILING STOP GÜNCELLEME)
-            # ------------------------------------------------------------------
+            # A) ONAY BEKLEYEN POZİSYON
+            if ad in state["positions"]:
+                poz = state["positions"][ad]
+                tid = poz["id"]
+                status = poz.get("status", "accepted")
+
+                if status == "pending":
+                    karar = karar_kontrol(tid)
+                    if karar == "accepted":
+                        poz["status"] = "accepted"
+                        degisti = True
+                        print(f"✅ {tid} onaylandı, takip başlıyor.")
+                    elif karar == "rejected":
+                        del state["positions"][ad]
+                        degisti = True
+                        print(f"❌ {tid} pas geçildi, {ad} kilidi açıldı.")
+                    else:
+                        created_str = poz.get("created_utc")
+                        if created_str:
+                            gecen = now_utc - pd.Timestamp(created_str).to_pydatetime()
+                            if gecen >= timedelta(hours=PENDING_TIMEOUT_H):
+                                butonlari_kaldir(poz.get("msg_id"))
+                                del state["positions"][ad]
+                                degisti = True
+                        if ad in state["positions"]:
+                            continue
+
+            # B) AÇIK (ONAYLI) POZİSYON TAKİBİ
             if ad in state["positions"]:
                 poz = state["positions"][ad]
                 last_eval = pd.Timestamp(poz["last_eval_ts"])
                 yeni_mumlar = df[df.index > last_eval]
 
                 if not yeni_mumlar.empty:
-                    yon       = poz["yon"]
-                    giris     = poz["giris"]
-                    risk      = poz["risk"]
+                    yon        = poz["yon"]
+                    giris      = poz["giris"]
+                    risk       = poz["risk"]
                     p_risk_usd = poz["risk_usd"]
-                    tid       = poz["id"]
-                    eski_sl   = poz["sl"]
+                    tid        = poz["id"]
+                    eski_sl    = poz["sl"]
                     sl_degisti = False
                     kapandi    = False
 
@@ -184,7 +189,6 @@ def piyasayi_tara():
                                 )
                                 del state["positions"][ad]
                                 kapandi = True
-                                print(f"🏁 {tid} kapandı ({net_r:+.2f}R).")
                                 break
                             else:
                                 if h > poz["peak"]:
@@ -212,7 +216,6 @@ def piyasayi_tara():
                                 )
                                 del state["positions"][ad]
                                 kapandi = True
-                                print(f"🏁 {tid} kapandı ({net_r:+.2f}R).")
                                 break
                             else:
                                 if l < poz["peak"]:
@@ -223,7 +226,6 @@ def piyasayi_tara():
                                         poz["sl"] = round(yeni_sl, 4)
                                         sl_degisti = True
 
-                    # Stop lehimize kaydıysa bildirim gönder
                     if (not kapandi) and sl_degisti:
                         kilitli_r = ((poz["sl"] - giris) / risk) if yon == "LONG" else ((giris - poz["sl"]) / risk)
                         durum_not = f"🛡️ <b>Kâr Kilitlendi ({kilitli_r:+.2f}R)</b>" if kilitli_r >= 0 else f"📉 Risk Azaltıldı ({kilitli_r:+.2f}R)"
@@ -237,19 +239,13 @@ def piyasayi_tara():
                             f"{durum_not}\n"
                             f"🕒 <i>{son_kapanis_tsi}</i>"
                         )
-                        print(f"🔄 {tid} SL güncellendi: {eski_sl:.2f} -> {poz['sl']:.2f}")
 
-                # İşlem hâlâ açıksa yeni giriş arama
                 if ad in state["positions"]:
                     state["last_h4_ts"][ad] = son_ts_str
-                    print(f"🔒 {ad}: Aktif işlem ({state['positions'][ad]['id']}) devam ediyor.")
                     continue
 
-            # ------------------------------------------------------------------
-            # B) YENİ H4 DONCHIAN KIRILIM TARAMASI
-            # ------------------------------------------------------------------
+            # C) YENİ H4 KIRILIM TARAMASI
             if state["last_h4_ts"].get(ad) == son_ts_str:
-                print(f"⏭️ {ad}: Son H4 mumu ({son_ts_str}) zaten tarandı.")
                 continue
 
             son = df.iloc[-1]
@@ -260,13 +256,8 @@ def piyasayi_tara():
             if pd.isna(atr) or atr <= 0 or pd.isna(dc_h) or pd.isna(dc_l):
                 continue
 
-            yon_kod = None
-            if c > dc_h:
-                yon_kod = "LONG"
-            elif c < dc_l:
-                yon_kod = "SHORT"
-            else:
-                print(f"ℹ️ {ad}: Kırılım yok (Fiyat: {c:.2f} | Kanal: {dc_l:.2f} - {dc_h:.2f})")
+            yon_kod = "LONG" if c > dc_h else ("SHORT" if c < dc_l else None)
+            if not yon_kod:
                 continue
 
             giris = float(c)
@@ -279,20 +270,8 @@ def piyasayi_tara():
             kapanis_tsi = son_ts + timedelta(hours=4) + TSI_OFFSET
             tid = f"{ad}-{kapanis_tsi.strftime('%d.%m.%Y-%H%M')}TSI"
             yon_str = "🟢 LONG" if yon_kod == "LONG" else "🔴 SHORT"
-
-            state["positions"][ad] = {
-                "id": tid,
-                "yon": yon_kod,
-                "giris": round(giris, 4),
-                "sl": round(sl, 4),
-                "risk": round(risk, 4),
-                "peak": round(peak, 4),
-                "risk_usd": round(float(risk_usd), 2),
-                "last_eval_ts": son_ts_str,
-                "acilis_tsi": kapanis_tsi.strftime("%d.%m.%Y %H:%M TSİ"),
-            }
-
             lot_uyari = " <i>(Min 0.01 lota yuvarla)</i>" if lot < 0.01 else ""
+
             mesaj = (
                 f"🚀 <b>EMTİA H4 TREND SİNYAL: {ad} | {yon_str}</b>\n"
                 f"━━━━━━━━━━━━━━━━━━\n"
@@ -306,9 +285,24 @@ def piyasayi_tara():
                 f"🕒 <i>{kapanis_tsi.strftime('%d.%m.%Y %H:%M TSİ')}</i>"
             )
 
-            telegram_gonder(mesaj)
+            msg_id = telegram_gonder_butonlu(mesaj, tid)
+
+            state["positions"][ad] = {
+                "id": tid,
+                "status": "pending",
+                "msg_id": msg_id,
+                "created_utc": now_utc.isoformat(),
+                "yon": yon_kod,
+                "giris": round(giris, 4),
+                "sl": round(sl, 4),
+                "risk": round(risk, 4),
+                "peak": round(peak, 4),
+                "risk_usd": round(float(risk_usd), 2),
+                "last_eval_ts": son_ts_str,
+                "acilis_tsi": kapanis_tsi.strftime("%d.%m.%Y %H:%M TSİ"),
+            }
             sinyal_sayisi += 1
-            print(f"✅ Telegram bildirimi atıldı: {tid} ({yon_kod})")
+            print(f"✅ Butonlu sinyal atıldı: {tid} ({yon_kod})")
 
         except Exception as e:
             print(f"❌ {ad} hata: {e}")
@@ -320,10 +314,4 @@ def piyasayi_tara():
     print(f"🏁 Emtia H4 Trend taraması bitti. Yeni sinyal: {sinyal_sayisi}")
 
 if __name__ == "__main__":
-    if os.environ.get("TEST_MESAJI") == "true":
-        telegram_gonder(
-            f"✅ <b>Emtia H4 Trend Botu Aktif!</b>\n"
-            f"Varlıklar: XAUUSD (100 ons), USOIL (100 varil)\n"
-            f"Kurulum: DC {DC_LEN} | Trail {TRAIL_MULT}×ATR | Risk: %{RISK_ORANI*100:.2f}"
-        )
     piyasayi_tara()
