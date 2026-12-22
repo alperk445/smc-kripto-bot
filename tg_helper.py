@@ -9,14 +9,14 @@ TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID")
 DECISIONS_FILE   = "tg_decisions.json"
 
 
-def _tg_post(method, payload, timeout=10):
+def _tg_post(method, payload=None, timeout=10):
     if not TELEGRAM_TOKEN:
         print("⚠️ TELEGRAM_TOKEN ortam değişkeni boş!")
         return None
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/{method}"
     for deneme in range(3):
         try:
-            r = requests.post(url, json=payload, timeout=timeout)
+            r = requests.post(url, json=(payload or {}), timeout=timeout)
             if r.status_code == 200:
                 return r.json()
             print(f"⚠️ Telegram {method} HTTP {r.status_code}: {r.text}")
@@ -113,20 +113,28 @@ def sync_telegram_decisions():
         print("⚠️ sync_telegram_decisions: TELEGRAM_TOKEN yok.")
         return False
     try:
-        data = decisions_yukle()
-        offset = data.get("last_update_id", 0) + 1
-        res = _tg_post("getUpdates", {
-            "offset": offset,
-            "timeout": 2,
-            "allowed_updates": ["callback_query"],
-        }, timeout=12)
+        # Teşhis bilgisi: hangi bot ve webhook/kuyruk durumu
+        me = _tg_post("getMe")
+        if me and me.get("ok"):
+            print(f"🤖 Bot: @{me['result'].get('username')}")
+        wh = _tg_post("getWebhookInfo")
+        if wh and wh.get("ok"):
+            wi = wh["result"]
+            print(f"🌐 Webhook: '{wi.get('url', '')}' | Bekleyen: {wi.get('pending_update_count', 0)}")
 
+        data = decisions_yukle()
+        last_id = data.get("last_update_id", 0)
+        payload = {"timeout": 2}
+        if last_id > 0:
+            payload["offset"] = last_id + 1
+
+        res = _tg_post("getUpdates", payload, timeout=12)
         if not res or not res.get("ok"):
             print(f"⚠️ Telegram getUpdates yanıtı başarısız: {res}")
             return False
 
         updates = res.get("result", [])
-        print(f"📩 Telegram getUpdates: {len(updates)} kayıt geldi (offset={offset})")
+        print(f"📩 Telegram getUpdates: {len(updates)} kayıt geldi (last_id={last_id})")
         if not updates:
             return False
 
@@ -135,6 +143,8 @@ def sync_telegram_decisions():
 
         for upd in updates:
             uid = upd.get("update_id", 0)
+            turler = [k for k in upd.keys() if k != "update_id"]
+            print(f"📦 Update #{uid}: türler={turler}")
             if uid > data["last_update_id"]:
                 data["last_update_id"] = uid
                 degisti = True
