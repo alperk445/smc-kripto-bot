@@ -11,6 +11,7 @@ DECISIONS_FILE   = "tg_decisions.json"
 
 def _tg_post(method, payload, timeout=10):
     if not TELEGRAM_TOKEN:
+        print("⚠️ TELEGRAM_TOKEN ortam değişkeni boş!")
         return None
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/{method}"
     for deneme in range(3):
@@ -18,10 +19,20 @@ def _tg_post(method, payload, timeout=10):
             r = requests.post(url, json=payload, timeout=timeout)
             if r.status_code == 200:
                 return r.json()
+            print(f"⚠️ Telegram {method} HTTP {r.status_code}: {r.text}")
+            if r.status_code == 409 and method == "getUpdates":
+                print("🔧 Webhook çakışması tespit edildi, deleteWebhook deneniyor...")
+                requests.post(
+                    f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/deleteWebhook",
+                    json={"drop_pending_updates": False},
+                    timeout=10,
+                )
+                time.sleep(1)
+                continue
             if r.status_code == 400:
                 return None
         except Exception as e:
-            print(f"⚠️ Telegram {method} hatası ({deneme+1}/3): {e}")
+            print(f"⚠️ Telegram {method} bağlantı hatası ({deneme+1}/3): {e}")
         time.sleep(1.5)
     return None
 
@@ -92,15 +103,14 @@ def decisions_kaydet(data):
 
 
 def karar_kontrol(tid):
-    """Tüm botların ortak okuma fonksiyonu: 'accepted', 'rejected' veya 'pending' döner."""
     data = decisions_yukle()
     item = data["decisions"].get(tid)
     return item["action"] if item else "pending"
 
 
 def sync_telegram_decisions():
-    """SADECE smc_bot.py tarafından çağrılır. Tüm buton tıklamalarını tek merkezden toplar."""
     if not TELEGRAM_TOKEN:
+        print("⚠️ sync_telegram_decisions: TELEGRAM_TOKEN yok.")
         return False
     try:
         data = decisions_yukle()
@@ -112,9 +122,11 @@ def sync_telegram_decisions():
         }, timeout=12)
 
         if not res or not res.get("ok"):
+            print(f"⚠️ Telegram getUpdates yanıtı başarısız: {res}")
             return False
 
         updates = res.get("result", [])
+        print(f"📩 Telegram getUpdates: {len(updates)} kayıt geldi (offset={offset})")
         if not updates:
             return False
 
@@ -135,6 +147,7 @@ def sync_telegram_decisions():
             cb_data = cb.get("data", "")
             msg = cb.get("message", {})
             msg_id = msg.get("message_id")
+            print(f"🔘 Buton tıklaması yakalandı: {cb_data} (msg_id={msg_id})")
 
             if not cb_data.startswith("ACT|"):
                 continue
