@@ -1,5 +1,29 @@
 {
-  "positions": {},
-  "used_zones": [],
-  "last_m15_ts": {}
+  "positions": {
+    "XRPUSD": {
+      "id": "XRP-22.12.2026-1700TSI",
+      "status": "pending",
+      "msg_id": 32,
+      "created_utc": "2026-12-22T14:11:24.297042+00:00",
+      "yon": "SHORT",
+      "giris": 0.73837,
+      "sl": 0.752983,
+      "tp1": 0.720104,
+      "tp2": 0.701838,
+      "tp1_hit": false,
+      "risk_usd": 50.0,
+      "zone_key": "XRPUSD_H1_2026-12-22T09:00:00+00:00_S",
+      "last_eval_ts": "2026-12-22T13:45:00+00:00",
+      "acilis_tsi": "22.12.2026 17:00 TSİ"
+    }
+  },
+  "used_zones": [
+    "XRPUSD_H1_2026-12-22T09:00:00+00:00_S"
+  ],
+  "last_m15_ts": {
+    "ETHUSD": "2026-12-22T13:45:00+00:00",
+    "AVAXUSD": "2026-12-22T13:45:00+00:00",
+    "SOLUSD": "2026-12-22T13:45:00+00:00",
+    "XRPUSD": "2026-12-22T13:45:00+00:00"
+  }
 }
