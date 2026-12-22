@@ -13,20 +13,6 @@
       "risk_usd": 50.0,
       "last_eval_ts": "2026-12-22T10:00:00+00:00",
       "acilis_tsi": "22.12.2026 13:00 TSİ"
-    },
-    "USOIL": {
-      "id": "USOIL-22.12.2026-1700TSI",
-      "status": "pending",
-      "msg_id": 34,
-      "created_utc": "2026-12-22T14:44:39.021787+00:00",
-      "yon": "LONG",
-      "giris": 85.067,
-      "sl": 81.0893,
-      "risk": 3.9777,
-      "peak": 85.407,
-      "risk_usd": 50.0,
-      "last_eval_ts": "2026-12-22T10:00:00+00:00",
-      "acilis_tsi": "22.12.2026 17:00 TSİ"
     }
   },
   "last_h4_ts": {
