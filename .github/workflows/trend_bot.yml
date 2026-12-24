@@ -1,8 +1,6 @@
 name: Kripto H4 Trend Botu
 
 on:
-  schedule:
-    - cron: '5 */4 * * *'
   workflow_dispatch:
 
 permissions:
