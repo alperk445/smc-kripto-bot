@@ -1,8 +1,6 @@
 name: Emtia H4 Trend Botu
 
 on:
-  schedule:
-    - cron: '5 1,2,5,6,9,10,13,14,17,18,21,22 * * 1-5'
   workflow_dispatch:
 
 permissions:
