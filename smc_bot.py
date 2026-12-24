@@ -335,7 +335,7 @@ def piyasayi_tara():
     risk_usd  = KASA_USD * RISK_ORANI
 
     # 1) MERKEZİ BUTON OKUYUCU (7/24 her turda tüm botların kararlarını toplar)
-    sync_telegram_decisions()
+    #sync_telegram_decisions()
 
     state = state_yukle()
     degisti, kapandi_pariteler = acik_pozisyonlari_kontrol_et(state, now_utc)
