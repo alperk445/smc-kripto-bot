@@ -20,16 +20,7 @@ def _tg_post(method, payload=None, timeout=10):
             if r.status_code == 200:
                 return r.json()
             print(f"⚠️ Telegram {method} HTTP {r.status_code}: {r.text}")
-            if r.status_code == 409 and method == "getUpdates":
-                print("🔧 Webhook çakışması tespit edildi, deleteWebhook deneniyor...")
-                requests.post(
-                    f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/deleteWebhook",
-                    json={"drop_pending_updates": False},
-                    timeout=10,
-                )
-                time.sleep(1)
-                continue
-            if r.status_code == 400:
+            if r.status_code in (400, 409):
                 return None
         except Exception as e:
             print(f"⚠️ Telegram {method} bağlantı hatası ({deneme+1}/3): {e}")
@@ -113,15 +104,18 @@ def sync_telegram_decisions():
         print("⚠️ sync_telegram_decisions: TELEGRAM_TOKEN yok.")
         return False
     try:
-        # Teşhis bilgisi: hangi bot ve webhook/kuyruk durumu
-        me = _tg_post("getMe")
-        if me and me.get("ok"):
-            print(f"🤖 Bot: @{me['result'].get('username')}")
         wh = _tg_post("getWebhookInfo")
-        if wh and wh.get("ok"):
-            wi = wh["result"]
-            print(f"🌐 Webhook: '{wi.get('url', '')}' | Bekleyen: {wi.get('pending_update_count', 0)}")
+        if not wh or not wh.get("ok"):
+            print("⚠️ Webhook durumu okunamadı, getUpdates atlanıyor.")
+            return False
 
+        wi = wh["result"]
+        wh_url = wi.get("url", "")
+        if wh_url:
+            print(f"🌐 Cloudflare Webhook aktif ({wh_url}) — kararlar {DECISIONS_FILE} üzerinden okunuyor.")
+            return False
+
+        # Yalnızca webhook bilinçli olarak kapatıldıysa yedek polling çalışır
         data = decisions_yukle()
         last_id = data.get("last_update_id", 0)
         payload = {"timeout": 2}
@@ -143,8 +137,6 @@ def sync_telegram_decisions():
 
         for upd in updates:
             uid = upd.get("update_id", 0)
-            turler = [k for k in upd.keys() if k != "update_id"]
-            print(f"📦 Update #{uid}: türler={turler}")
             if uid > data["last_update_id"]:
                 data["last_update_id"] = uid
                 degisti = True
@@ -157,7 +149,6 @@ def sync_telegram_decisions():
             cb_data = cb.get("data", "")
             msg = cb.get("message", {})
             msg_id = msg.get("message_id")
-            print(f"🔘 Buton tıklaması yakalandı: {cb_data} (msg_id={msg_id})")
 
             if not cb_data.startswith("ACT|"):
                 continue
