@@ -13,7 +13,7 @@
       "tp1_hit": false,
       "risk_usd": 50.0,
       "zone_key": "AVAXUSD_H1_2026-12-24T23:00:00+00:00_S",
-      "last_eval_ts": "2026-12-25T17:45:00+00:00",
+      "last_eval_ts": "2026-12-25T18:00:00+00:00",
       "acilis_tsi": "25.12.2026 18:15 TSİ"
     },
     "SOLUSD": {
@@ -29,7 +29,7 @@
       "tp1_hit": false,
       "risk_usd": 50.0,
       "zone_key": "SOLUSD_H1_2026-12-24T15:00:00+00:00_S",
-      "last_eval_ts": "2026-12-25T17:45:00+00:00",
+      "last_eval_ts": "2026-12-25T18:00:00+00:00",
       "acilis_tsi": "25.12.2026 18:45 TSİ"
     }
   },
