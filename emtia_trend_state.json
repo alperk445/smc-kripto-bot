@@ -16,7 +16,7 @@
     },
     "USOIL": {
       "id": "USOIL-29.12.2026-2100TSI",
-      "status": "pending",
+      "status": "accepted",
       "msg_id": 73,
       "created_utc": "2026-12-29T18:01:55.033939+00:00",
       "yon": "SHORT",
