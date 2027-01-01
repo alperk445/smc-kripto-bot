@@ -13,7 +13,7 @@
       "tp1_hit": true,
       "risk_usd": 50.0,
       "zone_key": "AVAXUSD_H1_2026-12-24T23:00:00+00:00_S",
-      "last_eval_ts": "2027-01-01T17:15:00+00:00",
+      "last_eval_ts": "2027-01-01T17:30:00+00:00",
       "acilis_tsi": "25.12.2026 18:15 TSİ"
     },
     "XRPUSD": {
@@ -29,7 +29,7 @@
       "tp1_hit": false,
       "risk_usd": 50.0,
       "zone_key": "XRPUSD_H4_2026-12-31T00:00:00+00:00_S",
-      "last_eval_ts": "2027-01-01T17:15:00+00:00",
+      "last_eval_ts": "2027-01-01T17:30:00+00:00",
       "acilis_tsi": "01.01.2027 14:30 TSİ"
     }
   },
